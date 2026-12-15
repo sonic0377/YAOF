@@ -29,6 +29,11 @@ permissions:
   contents: write
   actions: write
 
+# 串行化同一引用上的运行，避免并行运行竞态更新同一 GitHub Release。
+concurrency:
+  group: openwrt-matrix-${{ github.repository }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   setup:
     name: Setup Build Matrix

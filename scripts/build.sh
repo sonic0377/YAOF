@@ -81,6 +81,27 @@ WORK_DIR="${ROOT_DIR}/build_${TARGET}_${SUBTARGET}_${PROFILE}"
 OUTPUT_DIR="${ROOT_DIR}/artifact"
 mkdir -p "$WORK_DIR" "$OUTPUT_DIR"
 
+# --- 第三方源配置 -----------------------------------------------------------
+# QiuSimons 源：受信任（带公钥），可直接写入 repositories。
+CUSTOM_KEY_URL="https://qiusimons.github.io/OpenWrt-Add/keys/custom-feed.rsa.pub"
+CUSTOM_FEED_URL="https://qiusimons.github.io/OpenWrt-Add/${ARCH}/packages.adb"
+CLEANUP_SCRIPT_URL="https://raw.githubusercontent.com/QiuSimons/OpenWrt-Add/master/core/tools/clean-overlay.sh"
+
+# ImmortalWrt 源：无受信公钥，**不得**写入 repositories（apk 会因 UNTRUSTED signature
+# 拒绝解析，且会劫持 kmod-* 优先级导致 404 / ABI 不匹配）。
+# 改为：缺失包按需下载 .apk 直接放入 ${IB_DIR}/packages/ 成为 IB 本地受信仓库成员。
+#
+# ImmortalWrt 目录布局（两者互斥，不可叠加）：
+#   分支源：  https://downloads.immortalwrt.org/releases/<branch>/packages/<arch>/<feed>/
+#   主线快照：https://downloads.immortalwrt.org/snapshots/packages/<arch>/<feed>/   （无 releases/ 前缀）
+# IMMORTALWRT_BASE_URL 指到 packages/ 的上一级目录，默认使用主线快照。
+IMMORTALWRT_BASE_URL="${IMMORTALWRT_BASE_URL:-https://downloads.immortalwrt.org/snapshots}"
+IMMORTALWRT_FEEDS="${IMMORTALWRT_FEEDS:-luci packages}"
+# 公钥来源：git 仓库 immortalwrt/keyring 的 apk/*.pub。一律 git clone，
+# 不要用 GitHub API 列举（CI 共享出口 IP 易限流）。
+KEYRING_GIT="${KEYRING_GIT:-https://github.com/immortalwrt/keyring.git}"
+KEYRING_DIR="${WORK_DIR}/imm-keys"
+
 IB_NAME="openwrt-imagebuilder-${VERSION}-${TARGET}-${SUBTARGET}.Linux-x86_64"
 IB_DIR="${WORK_DIR}/${IB_NAME}"
 
@@ -104,14 +125,28 @@ patch_imagebuilder_abi_suffix() {
 patch_imagebuilder_abi_suffix
 
 mkdir -p "${IB_DIR}/keys"
-KEY_URL="https://qiusimons.github.io/OpenWrt-Add/keys/custom-feed.rsa.pub"
-log "Fetching feed signing key: ${KEY_URL}"
-curl -fsSL --retry 3 --retry-delay 2 "$KEY_URL" -o "${IB_DIR}/keys/custom-feed.rsa.pub" || die "Failed to download feed signing key"
+log "Fetching feed signing key: ${CUSTOM_KEY_URL}"
+curl -fsSL --retry 3 --retry-delay 2 "$CUSTOM_KEY_URL" -o "${IB_DIR}/keys/custom-feed.rsa.pub" || die "Failed to download feed signing key"
 
-FEED_URL="https://qiusimons.github.io/OpenWrt-Add/${ARCH}/packages.adb"
-if ! grep -qxF "$FEED_URL" "${IB_DIR}/repositories"; then
-    sed -i "1i ${FEED_URL}" "${IB_DIR}/repositories"
+# repositories 只接受纯 URL（每行一条）；opkg 式 "src/gz" 前缀会让 apk 拒绝整个文件。
+# 只保留官方源 + QiuSimons 受信源。
+if ! grep -qxF "$CUSTOM_FEED_URL" "${IB_DIR}/repositories"; then
+    sed -i "1i ${CUSTOM_FEED_URL}" "${IB_DIR}/repositories"
 fi
+
+fetch_immortalwrt_keyring() {
+    rm -rf "$KEYRING_DIR"
+    if git clone --depth 1 "$KEYRING_GIT" "$KEYRING_DIR" >/dev/null 2>&1; then
+        local count
+        count=$(find "${KEYRING_DIR}/apk" -maxdepth 1 -name '*.pub' 2>/dev/null | wc -l | tr -d ' ')
+        log "Installed ${count} ImmortalWrt signing key(s) from keyring repository"
+    else
+        log "WARNING: Failed to clone ImmortalWrt keyring ${KEYRING_GIT}; firmware will lack ImmortalWrt apk keys"
+        rm -rf "$KEYRING_DIR"
+    fi
+}
+
+fetch_immortalwrt_keyring
 
 OVERLAY_DIR="${WORK_DIR}/overlay"
 rm -rf "$OVERLAY_DIR"
@@ -122,16 +157,24 @@ if [ -d "${ROOT_DIR}/files" ]; then
 fi
 
 mkdir -p "${OVERLAY_DIR}/usr/bin"
-FUCK_URL="https://raw.githubusercontent.com/QiuSimons/OpenWrt-Add/master/core/tools/clean-overlay.sh"
-log "Fetching fuck utility: ${FUCK_URL}"
-curl -fsSL --retry 3 --retry-delay 2 "$FUCK_URL" -o "${OVERLAY_DIR}/usr/bin/fuck" || die "Failed to download clean-overlay.sh"
-chmod +x "${OVERLAY_DIR}/usr/bin/fuck"
+log "Fetching clean-overlay utility: ${CLEANUP_SCRIPT_URL}"
+curl -fsSL --retry 3 --retry-delay 2 "$CLEANUP_SCRIPT_URL" -o "${OVERLAY_DIR}/usr/bin/clean-overlay" || die "Failed to download clean-overlay.sh"
+chmod +x "${OVERLAY_DIR}/usr/bin/clean-overlay"
 
 mkdir -p "${OVERLAY_DIR}/etc/apk/keys"
 cp -af "${IB_DIR}/keys/custom-feed.rsa.pub" "${OVERLAY_DIR}/etc/apk/keys/"
 
+# 将 ImmortalWrt 公钥写入固件 /etc/apk/keys/（用于设备端 apk 信任 ImmortalWrt 源）。
+if [ -d "${KEYRING_DIR}/apk" ]; then
+    for pub in "${KEYRING_DIR}"/apk/*.pub; do
+        [ -f "$pub" ] || continue
+        cp -af "$pub" "${OVERLAY_DIR}/etc/apk/keys/"
+        log "Installed ImmortalWrt signing key into firmware: $(basename "$pub")"
+    done
+fi
+
 mkdir -p "${OVERLAY_DIR}/etc/apk/repositories.d"
-echo "https://qiusimons.github.io/OpenWrt-Add/${ARCH}/packages.adb" > "${OVERLAY_DIR}/etc/apk/repositories.d/customfeeds.list"
+echo "$CUSTOM_FEED_URL" > "${OVERLAY_DIR}/etc/apk/repositories.d/customfeeds.list"
 
 if [ "$TARGET" = "rockchip" ]; then
     mkdir -p "${OVERLAY_DIR}/etc/apk"
@@ -147,7 +190,10 @@ load_packages() {
 PACKAGES="$(load_packages "${ROOT_DIR}/profiles/packages.common") $(load_packages "${ROOT_DIR}/profiles/${PACKAGES_PROFILE}")"
 BUILD_LOG="${WORK_DIR}/build.log"
 SKIPPED_PACKAGES=""
+INJECTED_PACKAGES=""
 MAX_SKIP_ROUNDS=5
+MAX_BUILD_RETRIES=2
+MAX_INJECT_ROUNDS=20
 
 build_firmware() {
     local packages="$1"
@@ -166,14 +212,109 @@ missing_packages_from_log() {
     sed -nE 's/.*opkg_install_cmd: Cannot install package ([^ ]+)\.$/\1/p' "$log_file"
 }
 
+list_contains() {
+    case " $1 " in
+        *" $2 "*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# 从 ImmortalWrt feed 目录拉取 <pkg> 的 .apk 并放入 IB 本地仓库（${IB_DIR}/packages/）。
+# 成功返回 0；所有 feed 都未命中/下载失败则逐条留 WARNING 并返回 1。
+imm_fetch_pkg() {
+    local pkg="$1"
+    local feed feed_url listing file
+
+    for feed in $IMMORTALWRT_FEEDS; do
+        feed_url="${IMMORTALWRT_BASE_URL}/packages/${ARCH}/${feed}/"
+
+        if ! listing=$(curl -fsSL --retry 3 --retry-delay 2 "$feed_url" 2>/dev/null); then
+            log "WARNING: Unable to list ImmortalWrt feed '${feed}': ${feed_url}"
+            continue
+        fi
+
+        # 精确匹配 "<pkg>-<数字>...apk"，取版本号最大者（sort -V）。
+        file=$(printf '%s\n' "$listing" | \
+            grep -oE 'href="[^"]+\.apk"' | \
+            sed 's/^href="//; s/"$//' | \
+            awk -v p="$pkg" 'index($0, p "-") == 1 { r = substr($0, length(p) + 2); if (r ~ /^[0-9]/) print }' | \
+            sort -V | tail -n 1)
+
+        if [ -z "$file" ]; then
+            log "WARNING: Package '${pkg}' not found in ImmortalWrt feed '${feed}'"
+            continue
+        fi
+
+        mkdir -p "${IB_DIR}/packages"
+        if curl -fsSL --retry 3 --retry-delay 2 "${feed_url}${file}" -o "${IB_DIR}/packages/${file}"; then
+            # 强制 IB 依据 packages/ 目录重新生成本地仓库索引（packages.adb）。
+            rm -f "${IB_DIR}/packages/packages.adb"
+            log "Downloaded ${file} from ImmortalWrt '${feed}' feed into local repository"
+            return 0
+        fi
+
+        rm -f "${IB_DIR}/packages/${file}"
+        log "WARNING: Failed to download '${pkg}' (${file}) from ImmortalWrt feed '${feed}'"
+    done
+
+    return 1
+}
+
+write_immortalwrt_feeds_list() {
+    local feed
+    mkdir -p "${OVERLAY_DIR}/etc/apk/repositories.d"
+    : > "${OVERLAY_DIR}/etc/apk/repositories.d/immortalwrt-feeds.list"
+    for feed in $IMMORTALWRT_FEEDS; do
+        echo "${IMMORTALWRT_BASE_URL}/packages/${ARCH}/${feed}/packages.adb" >> "${OVERLAY_DIR}/etc/apk/repositories.d/immortalwrt-feeds.list"
+    done
+}
+
 log "Assembling firmware for ${PROFILE} (${VERSION})..."
 skip_round=0
+build_retry=0
+inject_round=0
 while :; do
     if build_firmware "$PACKAGES"; then
         break
     fi
 
     missing="$(missing_packages_from_log "$BUILD_LOG" | sort -u)"
+
+    # 1) 尝试从 ImmortalWrt 本地注入缺失包。
+    if [ -n "$missing" ]; then
+        injected_any=0
+        for pkg in $missing; do
+            if list_contains "$INJECTED_PACKAGES" "$pkg"; then
+                continue
+            fi
+            if imm_fetch_pkg "$pkg"; then
+                injected_any=1
+                INJECTED_PACKAGES="${INJECTED_PACKAGES}${INJECTED_PACKAGES:+ }${pkg}"
+            fi
+        done
+
+        if [ "$injected_any" = "1" ]; then
+            inject_round=$((inject_round + 1))
+            if [ "$inject_round" -gt "$MAX_INJECT_ROUNDS" ]; then
+                die "Too many ImmortalWrt injection rounds (${MAX_INJECT_ROUNDS}); see ${BUILD_LOG}"
+            fi
+            write_immortalwrt_feeds_list
+            log "Injected ImmortalWrt package(s) into local repository; rebuilding..."
+            continue
+        fi
+    fi
+
+    # 2) 没有可注入的缺失包：若日志里根本没有缺失包，按瞬时故障重试。
+    if [ -z "$missing" ]; then
+        if [ "$build_retry" -lt "$MAX_BUILD_RETRIES" ]; then
+            build_retry=$((build_retry + 1))
+            log "WARNING: Firmware build failed without unavailable package(s); retrying (${build_retry}/${MAX_BUILD_RETRIES})..."
+            continue
+        fi
+        die "Firmware build failed (no unavailable package detected). See ${BUILD_LOG}"
+    fi
+
+    # 3) 跳过回路：从 PACKAGES 中移除确实不可用的包后重建。
     kept=""
     skipped=""
     for pkg in $PACKAGES; do
@@ -185,7 +326,7 @@ while :; do
     done
 
     if [ -z "$skipped" ]; then
-        die "Firmware build failed (no unavailable package detected). See ${BUILD_LOG}"
+        die "Firmware build failed: missing package(s) not present in PACKAGES list: $(printf '%s' "$missing" | tr '\n' ' '). See ${BUILD_LOG}"
     fi
 
     skip_round=$((skip_round + 1))
@@ -200,6 +341,10 @@ done
 
 if [ -n "$SKIPPED_PACKAGES" ]; then
     log "WARNING: Firmware built without unavailable package(s): ${SKIPPED_PACKAGES}"
+fi
+
+if [ -n "$INJECTED_PACKAGES" ]; then
+    log "Firmware built with ImmortalWrt package(s) injected from local repository: ${INJECTED_PACKAGES}"
 fi
 
 IB_BIN_DIR="${IB_DIR}/bin/targets/${TARGET}/${SUBTARGET}"
