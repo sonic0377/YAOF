@@ -49,7 +49,6 @@ luci-app-mosdns
 luci-proto-wireguard
 qrencode
 luci-app-zerotier
-ddns-scripts-cloudflare
 luci-app-upnp
 luci-app-3cat
 luci-app-airconnect
