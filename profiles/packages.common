@@ -11,6 +11,7 @@ luci-i18n-package-manager-zh-cn
 luci-i18n-vantage-zh-cn
 luci-i18n-vantage-theme-zh-cn
 luci-i18n-homeproxy-zh-cn
+luci-i18n-nikki-zh-cn
 luci-i18n-daeuniverse-zh-cn
 luci-i18n-flowcone-zh-cn
 luci-i18n-sqm-zh-cn
@@ -19,21 +20,20 @@ luci-i18n-bandix-zh-cn
 luci-i18n-arpbind-zh-cn
 luci-i18n-ap-modem-zh-cn
 luci-i18n-zerotier-zh-cn
+luci-i18n-ddns-zh-cn
 luci-i18n-upnp-zh-cn
 luci-i18n-3cat-zh-cn
 luci-i18n-airconnect-zh-cn
 luci-i18n-filemanager-zh-cn
 luci-i18n-partexp-zh-cn
-luci-i18n-ddns-go-zh-cn 
-luci-i18n-vlmcsd-zh-cn
-luci-i18n-mosdns-zh-cn
+luci-i18n-vc100-zh-cn
 
 # Proxy & eBPF
 luci-app-homeproxy
+luci-app-nikki
 luci-app-daeuniverse
 vmlinux-btf
 luci-app-flowcone
-luci-app-openclash
 
 # Network & Routing
 luci-app-sqm
@@ -41,17 +41,17 @@ luci-app-natmapt
 luci-app-bandix
 luci-app-arpbind
 luci-app-ap-modem
+luci-app-vc100
 
 # VPN & Services
 luci-proto-wireguard
 qrencode
 luci-app-zerotier
+luci-app-ddns
+ddns-scripts-cloudflare
 luci-app-upnp
 luci-app-3cat
 luci-app-airconnect
-ddns-go
-luci-app-ddns-go
-luci-app-mosdns
 
 # System & Filesystem
 ethtool
@@ -60,8 +60,6 @@ kmod-tcp-bbr
 zram-swap
 luci-app-filemanager
 luci-app-partexp
-vlmcsd
-luci-app-vlmcsd
 
 # USB Tethering
 kmod-usb-net-rndis
