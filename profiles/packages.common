@@ -29,6 +29,7 @@ luci-i18n-zerotier-zh-cn
 luci-i18n-ddns-go-zh-cn 
 luci-i18n-vlmcsd-zh-cn
 luci-i18n-mosdns-zh-cn
+luci-i18n-wechatpush-zh-cn
 
 # Proxy & eBPF
 luci-app-daeuniverse
@@ -67,6 +68,7 @@ luci-app-partexp
 zram-swap
 vlmcsd
 luci-app-vlmcsd
+luci-app-wechatpush
 
 # USB Tethering
 kmod-usb-net-cdc-ether
