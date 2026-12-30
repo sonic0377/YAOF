@@ -64,6 +64,8 @@ resolve_version() {
 
 VERSION=$(resolve_version "$VERSION")
 log "Using OpenWrt release: ${VERSION}"
+# OpenWrt 主版本系列（如 25.12.6 -> 25.12），用于固定安装对应分支的 ImmortalWrt 签名公钥。
+OPENWRT_SERIES=$(printf '%s' "$VERSION" | grep -oE '^[0-9]+\.[0-9]+' || true)
 
 case "$TARGET" in
     x86)
@@ -182,19 +184,30 @@ mkdir -p "${OVERLAY_DIR}/etc/apk/keys"
 cp -af "${IB_DIR}/keys/custom-feed.rsa.pub" "${OVERLAY_DIR}/etc/apk/keys/"
 
 # 将 ImmortalWrt 公钥写入固件 /etc/apk/keys/（用于设备端 apk 信任 ImmortalWrt 源）。
-# 优先安装与 IMMORTALWRT_BASE_URL 匹配的那一把（25.12 与 snapshots 各自独立签名）；
-# 匹配不到时回退为安装 keyring 里所有 immortalwrt-*.pem / *.pub。
+# 安装两把：与 IMMORTALWRT_BASE_URL 匹配的 feed 公钥（默认 snapshots），
+# 以及当前 OpenWrt 系列对应的分支公钥（如 25.12 -> immortalwrt-25.12.pem），
+# 这样无论设备端加的是 snapshots 源还是 25.12 分支源都能通过签名校验。
+# 两把都不存在时回退为安装 keyring 里所有 immortalwrt-*.pem / *.pub。
 if [ -d "${KEYRING_DIR}/apk" ]; then
     installed_key=0
-    if [ -n "$IMMORTALWRT_KEY_NAME" ] && [ -f "${KEYRING_DIR}/apk/${IMMORTALWRT_KEY_NAME}" ]; then
-        cp -af "${KEYRING_DIR}/apk/${IMMORTALWRT_KEY_NAME}" "${OVERLAY_DIR}/etc/apk/keys/"
-        log "Installed ImmortalWrt signing key into firmware: ${IMMORTALWRT_KEY_NAME}"
-        installed_key=1
-    else
-        log "WARNING: ImmortalWrt signing key '${IMMORTALWRT_KEY_NAME:-unknown}' not found in keyring; installing all immortalwrt keys as fallback"
-    fi
+    key_seen=" "
+    for name in "$IMMORTALWRT_KEY_NAME" "immortalwrt-${OPENWRT_SERIES}.pem"; do
+        [ -n "$name" ] || continue
+        case "$key_seen" in
+            *" ${name} "*) continue ;;
+        esac
+        key_seen="${key_seen}${name} "
+        if [ -f "${KEYRING_DIR}/apk/${name}" ]; then
+            cp -af "${KEYRING_DIR}/apk/${name}" "${OVERLAY_DIR}/etc/apk/keys/"
+            log "Installed ImmortalWrt signing key into firmware: ${name}"
+            installed_key=$((installed_key + 1))
+        else
+            log "WARNING: ImmortalWrt signing key '${name}' not found in keyring"
+        fi
+    done
 
     if [ "$installed_key" = "0" ]; then
+        log "WARNING: No matching ImmortalWrt signing key found in keyring; installing all immortalwrt keys as fallback"
         for key in "${KEYRING_DIR}"/apk/immortalwrt-*.pem "${KEYRING_DIR}"/apk/immortalwrt-*.pub; do
             [ -f "$key" ] || continue
             cp -af "$key" "${OVERLAY_DIR}/etc/apk/keys/"
