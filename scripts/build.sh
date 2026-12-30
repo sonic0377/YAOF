@@ -97,10 +97,27 @@ CLEANUP_SCRIPT_URL="https://raw.githubusercontent.com/QiuSimons/OpenWrt-Add/mast
 # IMMORTALWRT_BASE_URL 指到 packages/ 的上一级目录，默认使用主线快照。
 IMMORTALWRT_BASE_URL="${IMMORTALWRT_BASE_URL:-https://downloads.immortalwrt.org/snapshots}"
 IMMORTALWRT_FEEDS="${IMMORTALWRT_FEEDS:-luci packages}"
-# 公钥来源：git 仓库 immortalwrt/keyring 的 apk/*.pub。一律 git clone，
-# 不要用 GitHub API 列举（CI 共享出口 IP 易限流）。
+# 公钥来源：git 仓库 immortalwrt/keyring 的 apk/*.pem（注意是 .pem 不是 .pub：
+# 分支源用 immortalwrt-<branch>.pem，主线快照用 immortalwrt-snapshots.pem）。
+# 一律 git clone，不要用 GitHub API 列举（CI 共享出口 IP 易限流）。
 KEYRING_GIT="${KEYRING_GIT:-https://github.com/immortalwrt/keyring.git}"
 KEYRING_DIR="${WORK_DIR}/imm-keys"
+
+# 按 IMMORTALWRT_BASE_URL 选择匹配的签名公钥文件名。
+IMMORTALWRT_BASE_CLEAN="${IMMORTALWRT_BASE_URL%/}"
+case "$IMMORTALWRT_BASE_CLEAN" in
+    */snapshots)
+        IMMORTALWRT_KEY_NAME="immortalwrt-snapshots.pem"
+        ;;
+    */releases/*)
+        # 分支源目录名为 25.12-SNAPSHOT（或 25.12），公钥名为 immortalwrt-25.12.pem。
+        IMMORTALWRT_BRANCH="$(basename "$IMMORTALWRT_BASE_CLEAN")"
+        IMMORTALWRT_KEY_NAME="immortalwrt-${IMMORTALWRT_BRANCH%-SNAPSHOT}.pem"
+        ;;
+    *)
+        IMMORTALWRT_KEY_NAME=""
+        ;;
+esac
 
 IB_NAME="openwrt-imagebuilder-${VERSION}-${TARGET}-${SUBTARGET}.Linux-x86_64"
 IB_DIR="${WORK_DIR}/${IB_NAME}"
@@ -138,7 +155,7 @@ fetch_immortalwrt_keyring() {
     rm -rf "$KEYRING_DIR"
     if git clone --depth 1 "$KEYRING_GIT" "$KEYRING_DIR" >/dev/null 2>&1; then
         local count
-        count=$(find "${KEYRING_DIR}/apk" -maxdepth 1 -name '*.pub' 2>/dev/null | wc -l | tr -d ' ')
+        count=$(find "${KEYRING_DIR}/apk" -maxdepth 1 \( -name '*.pem' -o -name '*.pub' \) 2>/dev/null | wc -l | tr -d ' ')
         log "Installed ${count} ImmortalWrt signing key(s) from keyring repository"
     else
         log "WARNING: Failed to clone ImmortalWrt keyring ${KEYRING_GIT}; firmware will lack ImmortalWrt apk keys"
@@ -165,12 +182,25 @@ mkdir -p "${OVERLAY_DIR}/etc/apk/keys"
 cp -af "${IB_DIR}/keys/custom-feed.rsa.pub" "${OVERLAY_DIR}/etc/apk/keys/"
 
 # 将 ImmortalWrt 公钥写入固件 /etc/apk/keys/（用于设备端 apk 信任 ImmortalWrt 源）。
+# 优先安装与 IMMORTALWRT_BASE_URL 匹配的那一把（25.12 与 snapshots 各自独立签名）；
+# 匹配不到时回退为安装 keyring 里所有 immortalwrt-*.pem / *.pub。
 if [ -d "${KEYRING_DIR}/apk" ]; then
-    for pub in "${KEYRING_DIR}"/apk/*.pub; do
-        [ -f "$pub" ] || continue
-        cp -af "$pub" "${OVERLAY_DIR}/etc/apk/keys/"
-        log "Installed ImmortalWrt signing key into firmware: $(basename "$pub")"
-    done
+    installed_key=0
+    if [ -n "$IMMORTALWRT_KEY_NAME" ] && [ -f "${KEYRING_DIR}/apk/${IMMORTALWRT_KEY_NAME}" ]; then
+        cp -af "${KEYRING_DIR}/apk/${IMMORTALWRT_KEY_NAME}" "${OVERLAY_DIR}/etc/apk/keys/"
+        log "Installed ImmortalWrt signing key into firmware: ${IMMORTALWRT_KEY_NAME}"
+        installed_key=1
+    else
+        log "WARNING: ImmortalWrt signing key '${IMMORTALWRT_KEY_NAME:-unknown}' not found in keyring; installing all immortalwrt keys as fallback"
+    fi
+
+    if [ "$installed_key" = "0" ]; then
+        for key in "${KEYRING_DIR}"/apk/immortalwrt-*.pem "${KEYRING_DIR}"/apk/immortalwrt-*.pub; do
+            [ -f "$key" ] || continue
+            cp -af "$key" "${OVERLAY_DIR}/etc/apk/keys/"
+            log "Installed ImmortalWrt signing key into firmware: $(basename "$key")"
+        done
+    fi
 fi
 
 mkdir -p "${OVERLAY_DIR}/etc/apk/repositories.d"
