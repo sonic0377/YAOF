@@ -1,9 +1,20 @@
 #!/bin/sh
-# Register the fw4 include that re-syncs miniupnpd after every firewall reload.
-if [ -f /etc/config/firewall ] && ! uci -q get firewall.miniupnpd_reload >/dev/null 2>&1; then
-	uci set firewall.miniupnpd_reload=include
-	uci set firewall.miniupnpd_reload.type=script
-	uci set firewall.miniupnpd_reload.path=/etc/firewall.miniupnpd-reload.sh
-	uci commit firewall
-fi
-exit 0
+
+cat > /etc/firewall.miniupnpd-reload.sh <<'EOF' || exit 1
+/etc/init.d/miniupnpd running 2>/dev/null || exit 0
+
+# fw4 holds its lock during includes. Restart asynchronously and coalesce
+# reloads from the same burst of interface events.
+exec 9>/var/lock/miniupnpd-reload.lock
+flock -n 9 || exit 0
+(
+	sleep 1
+	/etc/init.d/miniupnpd running && /etc/init.d/miniupnpd restart
+) </dev/null >/dev/null 2>&1 &
+EOF
+
+uci batch <<'EOF'
+set firewall.miniupnpd_reload=include
+set firewall.miniupnpd_reload.type=script
+set firewall.miniupnpd_reload.path='/etc/firewall.miniupnpd-reload.sh'
+EOF
